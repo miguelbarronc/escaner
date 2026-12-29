@@ -20,17 +20,24 @@
 <main id="vLista" class="vista">
   <h1>Escáner</h1>
   <p id="instalar" class="nota" hidden>Para instalarla: en Safari toca Compartir y luego «Agregar a inicio». Ábrela siempre desde el ícono.</p>
-  <p id="sinDocs" class="vacio" hidden>Todavía no hay documentos.<br>Toca «Escanear» y toma la foto de la hoja completa, de preferencia sobre un fondo oscuro.</p>
+  <p id="sinDocs" class="vacio" hidden>Todavía no hay documentos.<br>Toca «Escanear» para tomar una o varias hojas seguidas, o «Elegir fotos» para traer varias de tu galería. Usa de preferencia un fondo oscuro.</p>
   <div id="listaDocs"></div>
   <p id="version" class="pie"></p>
-  <div class="barra"><button data-abrir="galeria">Fotos</button><button class="principal" data-abrir="camara">Escanear</button></div>
+  <div class="barra"><button data-abrir="galeria">Elegir fotos</button><button class="principal" data-camara>Escanear</button></div>
+</main>
+
+<main id="vCamara" class="vista llena" hidden>
+  <header><button id="camCancelar" class="texto">Cancelar</button><b id="camCuenta" role="status"></b><button id="camListo" class="texto fuerte" disabled>Listo</button></header>
+  <div id="camMarco"><video id="camVideo" playsinline muted autoplay></video><p id="camError" class="nota" hidden></p></div>
+  <div id="camTiras" aria-label="Fotos tomadas"></div>
+  <div class="barra"><button data-abrir="camara">Cámara iPhone</button><button id="camTomar" class="principal">Tomar foto</button><button id="camQuitar" disabled>Quitar última</button></div>
 </main>
 
 <main id="vDoc" class="vista" hidden>
   <header><button id="docVolver" class="texto">‹ Documentos</button><button id="docBorrar" class="texto rojo">Borrar</button></header>
   <label class="campo">Nombre<input id="docNombre" autocomplete="off" enterkeyhint="done"></label>
   <div id="rejilla"></div>
-  <div class="barra"><button data-abrir="galeria">Fotos</button><button data-abrir="camara">+ Página</button><button id="btnExportar" class="principal">Guardar</button></div>
+  <div class="barra"><button data-abrir="galeria">Elegir fotos</button><button data-camara>+ Páginas</button><button id="btnExportar" class="principal">Guardar</button></div>
 </main>
 
 <main id="vRecorte" class="vista llena" hidden>
