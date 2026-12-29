@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Escáner</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Escáner">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<input id="camara" type="file" accept="image/*" capture="environment" hidden>
+<input id="galeria" type="file" accept="image/*" multiple hidden>
+
+<main id="vLista" class="vista">
+  <h1>Escáner</h1>
+  <p id="instalar" class="nota" hidden>Para instalarla: en Safari toca Compartir y luego «Agregar a inicio». Ábrela siempre desde el ícono.</p>
+  <p id="sinDocs" class="vacio" hidden>Todavía no hay documentos.<br>Toca «Escanear» y toma la foto de la hoja completa, de preferencia sobre un fondo oscuro.</p>
+  <div id="listaDocs"></div>
+  <p id="version" class="pie"></p>
+  <div class="barra"><button data-abrir="galeria">Fotos</button><button class="principal" data-abrir="camara">Escanear</button></div>
+</main>
+
+<main id="vDoc" class="vista" hidden>
+  <header><button id="docVolver" class="texto">‹ Documentos</button><button id="docBorrar" class="texto rojo">Borrar</button></header>
+  <label class="campo">Nombre<input id="docNombre" autocomplete="off" enterkeyhint="done"></label>
+  <div id="rejilla"></div>
+  <div class="barra"><button data-abrir="galeria">Fotos</button><button data-abrir="camara">+ Página</button><button id="btnExportar" class="principal">Guardar</button></div>
+</main>
+
+<main id="vRecorte" class="vista llena" hidden>
+  <header><button id="recCancelar" class="texto">Cancelar</button><button id="recListo" class="texto fuerte">Listo</button></header>
+  <p id="recAyuda" class="ayuda"></p>
+  <div id="recMarco"><div id="recCaja"><canvas id="recLienzo"></canvas>
+    <svg id="recSvg"><path id="recSombra" fill-rule="evenodd"/><polygon id="recPoli"/><g id="recPuntos"></g></svg></div>
+    <canvas id="lupa" width="240" height="240" hidden></canvas></div>
+  <div class="barra"><button id="recTodo">Foto completa</button><button id="recAuto">Detectar</button></div>
+</main>
+
+<main id="vPagina" class="vista llena" hidden>
+  <header><button id="pagVolver" class="texto">‹ Páginas</button><b id="pagTitulo"></b><button id="pagBorrar" class="texto rojo">Borrar</button></header>
+  <div id="pagMarco"><img id="pagImg" alt="Página escaneada"></div>
+  <div id="filtros" role="group" aria-label="Filtro">
+    <button data-filtro="color">Color</button><button data-filtro="gris">Grises</button><button data-filtro="bn">B/N</button><button data-filtro="original">Original</button>
+  </div>
+  <label class="tono">Claro<input id="tono" type="range" min="-2" max="2" step="1" aria-label="Tono">Oscuro</label>
+  <div class="barra"><button id="pagAntes" aria-label="Mover antes">← Mover</button><button id="pagGirar">Girar</button><button id="pagRecortar">Recortar</button><button id="pagDespues" aria-label="Mover después">Mover →</button></div>
+</main>
+
+<dialog id="dlgExportar">
+  <h2>Guardar documento</h2>
+  <label class="campo">Formato<select id="formato"><option value="pdf">PDF (un solo archivo)</option><option value="jpg">JPG (uno por página)</option><option value="png">PNG (uno por página)</option><option value="tiff">TIFF (un solo archivo)</option></select></label>
+  <label class="campo">Calidad<select id="calidad"><option value="alta">Alta</option><option value="media">Media</option><option value="ligera">Ligera (para correo)</option></select></label>
+  <label class="campo" id="campoHoja">Tamaño de hoja<select id="hoja"><option value="carta">Carta</option><option value="oficio">Oficio (21.6 × 34 cm)</option><option value="legal">Legal (21.6 × 35.6 cm)</option><option value="a4">A4</option><option value="ajustada">Ajustada al documento</option></select></label>
+  <label class="campo" id="campoCuales">Páginas<input id="cuales" placeholder="Todas (o 1,3-5)" autocomplete="off"></label>
+  <p id="expError" class="rojo" role="alert"></p>
+  <button id="expCrear" class="principal ancho">Crear archivo</button>
+  <div id="expListo" hidden><p id="expResumen"></p><button id="expCompartir" class="principal ancho">Guardar o compartir</button></div>
+  <button id="expCerrar" class="ancho">Cerrar</button>
+</dialog>
+
+<dialog id="dlgConfirmar"><form method="dialog"><p id="confTexto"></p><div class="par"><button value="no">Cancelar</button><button id="confSi" value="si" class="peligro">Borrar</button></div></form></dialog>
+
+<div id="ocupado" role="status" hidden><div><i></i><span id="ocupadoTexto"></span></div></div>
+<div id="aviso" role="status" hidden></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
