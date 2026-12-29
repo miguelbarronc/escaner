@@ -1,10 +1,12 @@
-// Crea los archivos finales (PDF, JPG, PNG, TIFF) sin librerías ni internet.
+// Crea los archivos finales (PDF, JPG, PNG, TIFF) en el teléfono, sin internet.
 import { blobALienzo, reducir, liberar, lienzoABlob, nuevoLienzo, LADO_MAX } from './imagen.js';
+import { intacta, ladoDe, LADO_PDF, medidaPropia, unirPdf } from './pdf.js';
 
 export const CALIDADES = {
   alta: { nombre: 'Alta', max: LADO_MAX, jpg: 0.9 },
   media: { nombre: 'Media', max: 2200, jpg: 0.75 },
   ligera: { nombre: 'Ligera', max: 1650, jpg: 0.6 },
+  minima: { nombre: 'Mínima', max: 1240, jpg: 0.5 },
 };
 // Medidas en puntos (72 por pulgada)
 export const HOJAS = {
@@ -33,8 +35,8 @@ function aBits(c) {
 }
 
 async function lienzoDe(pag, cal) {
-  const c = await blobALienzo(new Blob([pag.resultado], { type: pag.tipo }));
-  const r = reducir(c, cal.max);
+  const c = await blobALienzo(new Blob([pag.resultado], { type: pag.tipo }), pag.pt ? LADO_PDF : undefined);
+  const r = reducir(c, pag.pt ? ladoDe(cal.max, c.width, c.height) : cal.max);
   if (r !== c) liberar(c);
   return r;
 }
@@ -45,8 +47,28 @@ const hexUtf16 = (s) => {
   return `<${r}>`;
 };
 
+/** Una hoja como imagen comprimida para PDF: { w, h, datos, cab } */
+async function codificar(pag, calidad) {
+  const cal = CALIDADES[calidad]; let w; let h; let datos; let cab;
+  if (pag.tipo === 'image/jpeg' && calidad === 'alta') {
+    w = pag.ancho; h = pag.alto; datos = new Uint8Array(pag.resultado); // sin volver a comprimir
+    cab = '/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode';
+  } else {
+    const bn = pag.filtro === 'bn' && hayCompresion();
+    const c = await lienzoDe(pag, bn ? CALIDADES.alta : cal); w = c.width; h = c.height;
+    if (bn) {
+      datos = await comprimir(aBits(c)); cab = '/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/FlateDecode';
+    } else {
+      datos = new Uint8Array(await (await lienzoABlob(c, 'image/jpeg', cal.jpg)).arrayBuffer());
+      cab = '/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode';
+    }
+    liberar(c);
+  }
+  return { w, h, datos, cab };
+}
+
 async function crearPdf(paginas, op, avance) {
-  const cal = CALIDADES[op.calidad]; const hoja = HOJAS[op.hoja];
+  const hoja = HOJAS[op.hoja];
   const partes = []; let pos = 0; const xref = [];
   const poner = (b) => { const u = typeof b === 'string' ? txt.encode(b) : b; partes.push(u); pos += u.length; };
   const objeto = (n, cab, flujo) => {
@@ -59,23 +81,10 @@ async function crearPdf(paginas, op, avance) {
   for (let i = 0; i < paginas.length; i++) {
     avance(i + 1, paginas.length);
     const pag = paginas[i]; const nP = 4 + i * 3; const nC = nP + 1; const nI = nP + 2;
-    let w; let h; let datos; let cab;
-    if (pag.tipo === 'image/jpeg' && op.calidad === 'alta') {
-      w = pag.ancho; h = pag.alto; datos = new Uint8Array(pag.resultado); // sin volver a comprimir
-      cab = '/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode';
-    } else {
-      const bn = pag.filtro === 'bn' && hayCompresion();
-      const c = await lienzoDe(pag, bn ? CALIDADES.alta : cal); w = c.width; h = c.height;
-      if (bn) {
-        datos = await comprimir(aBits(c)); cab = '/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/FlateDecode';
-      } else {
-        datos = new Uint8Array(await (await lienzoABlob(c, 'image/jpeg', cal.jpg)).arrayBuffer());
-        cab = '/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode';
-      }
-      liberar(c);
-    }
-    let pw; let ph;
-    if (hoja.w) { pw = hoja.w; ph = hoja.h; if (w > h) [pw, ph] = [ph, pw]; } else { const k = 792 / Math.max(w, h); pw = w * k; ph = h * k; }
+    const { w, h, datos, cab } = pag.codificada || await codificar(pag, op.calidad);
+    let pw; let ph; const propia = medidaPropia(pag); // las hojas que vienen de un PDF conservan su tamaño
+    if (propia) [pw, ph] = propia;
+    else if (hoja.w) { pw = hoja.w; ph = hoja.h; if (w > h) [pw, ph] = [ph, pw]; } else { const k = 792 / Math.max(w, h); pw = w * k; ph = h * k; }
     // Si la proporción es casi la de la hoja, la llena; si no, la centra con márgenes
     let iw = pw; let ih = ph; const dif = (w / h) / (pw / ph);
     if (dif > 1.08) ih = pw * h / w; else if (dif < 1 / 1.08) iw = ph * w / h;
@@ -138,6 +147,14 @@ async function crearTiff(paginas, op, avance) {
   return new Blob(partes, { type: 'image/tiff' });
 }
 
+/** op: { calidad, hoja, nombre, bytesDe, abiertos }. Devuelve { blob, iguales, muestra }. */
+export async function armarPdf(paginas, op, avance = () => {}) {
+  if (paginas.some(intacta)) return unirPdf(paginas, op, (p) => codificar(p, op.calidad), (l) => crearPdf(l, op, () => {}), avance);
+  const listas = [];
+  for (let i = 0; i < paginas.length; i++) { avance(i + 1, paginas.length); listas.push({ ...paginas[i], codificada: await codificar(paginas[i], op.calidad) }); }
+  return { blob: await crearPdf(listas, op, () => {}), iguales: 0, muestra: listas[0]?.codificada || null };
+}
+
 export function nombreSeguro(s) {
   return (s || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/\s+/g, ' ').trim().replace(/^\.+|\.+$/g, '').slice(0, 120) || 'Escaneo';
 }
@@ -145,7 +162,7 @@ export function nombreSeguro(s) {
 /** op: { formato, calidad, hoja, nombre }. Devuelve una lista de File. */
 export async function crearArchivos(paginas, op, avance = () => {}) {
   const nombre = nombreSeguro(op.nombre);
-  if (op.formato === 'pdf') return [new File([await crearPdf(paginas, { ...op, nombre }, avance)], `${nombre}.pdf`, { type: 'application/pdf' })];
+  if (op.formato === 'pdf') return [new File([(await armarPdf(paginas, { ...op, nombre }, avance)).blob], `${nombre}.pdf`, { type: 'application/pdf' })];
   if (op.formato === 'tiff') return [new File([await crearTiff(paginas, op, avance)], `${nombre}.tiff`, { type: 'image/tiff' })];
   const jpg = op.formato === 'jpg'; const cal = CALIDADES[op.calidad]; const lista = [];
   for (let i = 0; i < paginas.length; i++) {
