@@ -1,0 +1,346 @@
+import * as db from './db.js';
+import { blobALienzo, detectarHoja, enderezar, filtrar, imagenALienzo, lienzoABlob, liberar, reducir, ESQUINAS_COMPLETAS } from './imagen.js';
+import { crearArchivos, nombreSeguro } from './exportar.js';
+
+export const VERSION = '1.0.0';
+const $ = (id) => document.getElementById(id);
+const pref = { filtro: 'color', formato: 'pdf', calidad: 'alta', hoja: 'carta', ...leerPref() };
+function leerPref() { try { return JSON.parse(localStorage.getItem('escaner_pref')) || {}; } catch { return {}; } }
+function guardarPref() { try { localStorage.setItem('escaner_pref', JSON.stringify(pref)); } catch { /* sin espacio: no es grave */ } }
+
+let doc = null;      // documento abierto
+let pag = null;      // página abierta
+let recta = null;    // ImageData enderezada de la página abierta (para cambiar filtro rápido)
+let recorte = null;  // { lienzo, esquinas, auto, alAceptar }
+let archivos = [];
+
+// ---------- Utilidades ----------
+function ver(id) {
+  for (const s of document.querySelectorAll('.vista')) s.hidden = s.id !== id;
+  window.scrollTo(0, 0);
+}
+let relojAviso;
+function aviso(t) {
+  $('aviso').textContent = t; $('aviso').hidden = false;
+  clearTimeout(relojAviso); relojAviso = setTimeout(() => { $('aviso').hidden = true; }, 4000);
+}
+let ocupadas = 0;
+async function ocupado(texto, fn) {
+  if (ocupadas) return undefined;
+  ocupadas++; $('ocupadoTexto').textContent = texto; $('ocupado').hidden = false;
+  await new Promise((r) => setTimeout(r, 40)); // deja que se pinte el mensaje
+  try { return await fn(); } catch (e) { console.error(e); aviso(e?.message || 'Ocurrió un error.'); return undefined; } finally { ocupadas--; $('ocupado').hidden = true; }
+}
+function confirmar(texto, boton) {
+  return new Promise((ok) => {
+    const d = $('dlgConfirmar'); $('confTexto').textContent = texto; $('confSi').textContent = boton;
+    d.returnValue = 'no'; d.onclose = () => ok(d.returnValue === 'si'); d.showModal();
+  });
+}
+const dos = (n) => String(n).padStart(2, '0');
+function nombreNuevo() {
+  const f = new Date();
+  return `Escaneo ${f.getFullYear()}-${dos(f.getMonth() + 1)}-${dos(f.getDate())} ${dos(f.getHours())}.${dos(f.getMinutes())}`;
+}
+const tamano = (b) => (b < 1048576 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`);
+const plural = (n) => `${n} página${n === 1 ? '' : 's'}`;
+
+// ---------- Lista ----------
+async function verLista() {
+  doc = null; pag = null; recta = null;
+  const lista = (await db.documentos()).sort((a, b) => b.modificado - a.modificado);
+  const ul = $('listaDocs'); ul.replaceChildren();
+  $('sinDocs').hidden = lista.length > 0;
+  for (const d of lista) {
+    const li = document.createElement('button'); li.className = 'fila';
+    const im = document.createElement('img'); im.alt = ''; if (d.paginas[0]) im.src = d.paginas[0].mini;
+    const t = document.createElement('span'); const b = document.createElement('b'); b.textContent = d.nombre;
+    const s = document.createElement('small');
+    s.textContent = `${plural(d.paginas.length)} · ${new Date(d.modificado).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+    t.append(b, s); li.append(im, t); li.onclick = () => abrirDoc(d.id); ul.append(li);
+  }
+  ver('vLista');
+}
+
+// ---------- Documento ----------
+async function abrirDoc(id) {
+  doc = await db.documento(id);
+  if (!doc) return verLista();
+  return pintarDoc();
+}
+function pintarDoc() {
+  pag = null; recta = null;
+  $('docNombre').value = doc.nombre;
+  const r = $('rejilla'); r.replaceChildren();
+  doc.paginas.forEach((p, i) => {
+    const b = document.createElement('button'); b.className = 'mini'; b.setAttribute('aria-label', `Página ${i + 1}`);
+    const im = document.createElement('img'); im.src = p.mini; im.alt = '';
+    const n = document.createElement('span'); n.textContent = i + 1;
+    b.append(im, n); b.onclick = () => abrirPagina(i); r.append(b);
+  });
+  $('btnExportar').disabled = !doc.paginas.length;
+  ver('vDoc');
+}
+
+// ---------- Agregar fotos ----------
+async function procesar(p, lienzo) {
+  recta = enderezar(lienzo, p.esquinas, p.giro);
+  await aplicarFiltro(p);
+}
+async function aplicarFiltro(p) {
+  const c = imagenALienzo(filtrar(recta, p.filtro, p.tono));
+  const b = await lienzoABlob(c, p.filtro === 'bn' ? 'image/png' : 'image/jpeg', 0.9);
+  p.tipo = b.type; p.ancho = c.width; p.alto = c.height; p.resultado = await b.arrayBuffer();
+  const m = reducir(c, 360); p.mini = m.toDataURL('image/jpeg', 0.7);
+  if (m !== c) liberar(m); liberar(c);
+}
+/** Guarda la página; la miniatura vive en el documento para que la lista abra rápido. */
+async function guardarPagina(p) {
+  const { mini, ...datos } = p;
+  const i = doc.paginas.findIndex((x) => x.id === p.id);
+  const paginas = [...doc.paginas];
+  if (i < 0) paginas.push({ id: p.id, mini }); else paginas[i] = { id: p.id, mini };
+  const nuevo = { ...doc, paginas, modificado: Date.now() };
+  await db.guardar(nuevo, datos);
+  doc = nuevo;
+}
+async function agregar(fotos) {
+  if (!fotos.length) return;
+  doc ??= { id: db.nuevoId(), nombre: nombreNuevo(), creado: Date.now(), modificado: Date.now(), paginas: [] };
+  const nuevaPag = async (lienzo, esquinas) => {
+    const original = await (await lienzoABlob(lienzo, 'image/jpeg', 0.92)).arrayBuffer();
+    const p = { id: db.nuevoId(), docId: doc.id, original, esquinas, giro: 0, filtro: pref.filtro, tono: 0 };
+    await procesar(p, lienzo); await guardarPagina(p); recta = null;
+  };
+  if (fotos.length === 1) {
+    const r = await ocupado('Buscando la hoja…', async () => {
+      const lienzo = await blobALienzo(fotos[0]);
+      return { lienzo, ...detectarHoja(lienzo) };
+    });
+    if (!r) return;
+    abrirRecorte(r.lienzo, r.esquinas, r.segura, async (esquinas) => {
+      const listo = await ocupado('Limpiando la página…', async () => { await nuevaPag(r.lienzo, esquinas); return true; });
+      if (listo) { liberar(r.lienzo); recorte = null; pintarDoc(); }
+    });
+    return;
+  }
+  let dudosas = 0; let hechas = 0;
+  await ocupado('Procesando fotos…', async () => {
+    for (let i = 0; i < fotos.length; i++) {
+      $('ocupadoTexto').textContent = `Procesando foto ${i + 1} de ${fotos.length}…`;
+      await new Promise((r) => setTimeout(r, 20));
+      const lienzo = await blobALienzo(fotos[i]);
+      const r = detectarHoja(lienzo); if (!r.segura) dudosas++;
+      await nuevaPag(lienzo, r.esquinas); liberar(lienzo); hechas++;
+    }
+  });
+  if (!doc.paginas.length) { verLista(); return; }
+  pintarDoc();
+  if (hechas === fotos.length && dudosas) aviso(`En ${dudosas} foto(s) no distinguí el borde. Toca la página y usa Recortar.`);
+}
+
+// ---------- Recorte ----------
+function abrirRecorte(lienzo, esquinas, segura, alAceptar) {
+  recorte = { lienzo, esquinas: esquinas.map((p) => [...p]), alAceptar };
+  const v = $('recLienzo'); const r = reducir(lienzo, 1400);
+  v.width = r.width; v.height = r.height; v.getContext('2d').drawImage(r, 0, 0);
+  if (r !== lienzo) liberar(r);
+  $('recAyuda').textContent = segura ? 'Revisa las esquinas y muévelas si hace falta.' : 'No distinguí el borde: lleva los puntos a las esquinas de la hoja.';
+  ver('vRecorte'); acomodarRecorte();
+}
+function acomodarRecorte() {
+  if (!recorte || $('vRecorte').hidden) return;
+  const m = $('recMarco'); const v = $('recLienzo'); const caja = $('recCaja');
+  const k = Math.min((m.clientWidth - 32) / v.width, (m.clientHeight - 32) / v.height);
+  caja.style.width = `${v.width * k}px`; caja.style.height = `${v.height * k}px`;
+  pintarRecorte();
+}
+function pintarRecorte() {
+  const e = recorte.esquinas; const w = $('recCaja').clientWidth; const h = $('recCaja').clientHeight;
+  $('recSvg').setAttribute('viewBox', `0 0 ${w} ${h}`);
+  const pts = e.map(([x, y]) => `${x * w},${y * h}`).join(' ');
+  $('recPoli').setAttribute('points', pts);
+  $('recSombra').setAttribute('d', `M0 0H${w}V${h}H0Z M${pts.replaceAll(' ', 'L')}Z`);
+  const g = $('recPuntos');
+  if (g.childElementCount !== 8) {
+    g.replaceChildren();
+    for (let i = 0; i < 8; i++) { const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); c.setAttribute('r', i < 4 ? 11 : 7); g.append(c); }
+  }
+  asas().forEach(([x, y], i) => { g.children[i].setAttribute('cx', x * w); g.children[i].setAttribute('cy', y * h); });
+}
+/** 4 esquinas y 4 puntos medios (mueven el lado completo) */
+function asas() {
+  const e = recorte.esquinas;
+  return [...e, ...e.map((p, i) => { const q = e[(i + 1) % 4]; return [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]; })];
+}
+function convexo(q) {
+  return q.every((p, i) => {
+    const a = q[(i + 1) % 4]; const b = q[(i + 2) % 4];
+    return (a[0] - p[0]) * (b[1] - a[1]) - (a[1] - p[1]) * (b[0] - a[0]) > 0.002;
+  });
+}
+function lupa(x, y) {
+  const l = $('lupa'); const c = l.getContext('2d'); const v = recorte.lienzo;
+  const s = Math.max(v.width, v.height) / 14;
+  c.fillStyle = '#000'; c.fillRect(0, 0, 240, 240);
+  c.drawImage(v, x * v.width - s / 2, y * v.height - s / 2, s, s, 0, 0, 240, 240);
+  c.strokeStyle = '#0a84ff'; c.lineWidth = 3; c.beginPath(); c.moveTo(120, 80); c.lineTo(120, 160); c.moveTo(80, 120); c.lineTo(160, 120); c.stroke();
+  l.className = x < 0.5 ? 'der' : 'izq'; l.hidden = false;
+}
+{
+  const m = $('recMarco'); let mov = null;
+  m.addEventListener('pointerdown', (ev) => {
+    if (!recorte || mov) return;
+    const b = $('recCaja').getBoundingClientRect(); const px = ev.clientX - b.left; const py = ev.clientY - b.top;
+    let i = -1; let min = 48;
+    asas().forEach(([x, y], k) => { const d = Math.hypot(x * b.width - px, y * b.height - py) + (k > 3 ? 8 : 0); if (d < min) { min = d; i = k; } });
+    if (i < 0) return;
+    ev.preventDefault(); m.setPointerCapture(ev.pointerId);
+    mov = { id: ev.pointerId, i, px: ev.clientX, py: ev.clientY, ini: recorte.esquinas.map((p) => [...p]), w: b.width, h: b.height };
+  });
+  m.addEventListener('pointermove', (ev) => {
+    if (!mov || ev.pointerId !== mov.id || !recorte) return;
+    const dx = (ev.clientX - mov.px) / mov.w; const dy = (ev.clientY - mov.py) / mov.h;
+    const n = mov.ini.map((p) => [...p]); const lim = (v) => Math.min(1, Math.max(0, v));
+    for (const k of mov.i < 4 ? [mov.i] : [mov.i - 4, (mov.i - 3) % 4]) n[k] = [lim(n[k][0] + dx), lim(n[k][1] + dy)];
+    if (convexo(n)) { recorte.esquinas = n; pintarRecorte(); }
+    const [x, y] = asas()[mov.i]; lupa(x, y);
+  });
+  const fin = (ev) => { if (mov && ev.pointerId === mov.id) { mov = null; $('lupa').hidden = true; } };
+  m.addEventListener('pointerup', fin); m.addEventListener('pointercancel', fin);
+  window.addEventListener('resize', acomodarRecorte);
+}
+$('recTodo').onclick = () => { recorte.esquinas = [[0, 0], [1, 0], [1, 1], [0, 1]]; pintarRecorte(); };
+$('recAuto').onclick = () => ocupado('Buscando la hoja…', async () => {
+  const r = detectarHoja(recorte.lienzo); recorte.esquinas = r.segura ? r.esquinas : ESQUINAS_COMPLETAS.map((p) => [...p]); pintarRecorte();
+  if (!r.segura) aviso('No distinguí el borde de la hoja.');
+});
+$('recListo').onclick = () => recorte?.alAceptar(recorte.esquinas);
+$('recCancelar').onclick = () => {
+  liberar(recorte?.lienzo); recorte = null;
+  if (pag) ver('vPagina'); else if (doc?.paginas.length) pintarDoc(); else verLista();
+};
+
+// ---------- Página ----------
+let urlPag = null;
+async function abrirPagina(i) {
+  const p = await db.pagina(doc.paginas[i].id);
+  if (!p) { aviso('No encontré esa página.'); return; }
+  pag = { ...p, mini: doc.paginas[i].mini }; recta = null; pintarPagina(); ver('vPagina');
+}
+function pintarPagina() {
+  const i = doc.paginas.findIndex((x) => x.id === pag.id); const n = doc.paginas.length;
+  $('pagTitulo').textContent = `Página ${i + 1} de ${n}`;
+  if (urlPag) URL.revokeObjectURL(urlPag);
+  urlPag = URL.createObjectURL(new Blob([pag.resultado], { type: pag.tipo })); $('pagImg').src = urlPag;
+  for (const b of $('filtros').children) b.setAttribute('aria-pressed', b.dataset.filtro === pag.filtro);
+  $('tono').value = pag.tono; $('pagAntes').disabled = i === 0; $('pagDespues').disabled = i === n - 1;
+}
+async function cambiarPagina(cambios, desdeOriginal) {
+  await ocupado('Aplicando…', async () => {
+    const p = { ...pag, ...cambios };
+    if (desdeOriginal || !recta) {
+      const l = await blobALienzo(new Blob([p.original], { type: 'image/jpeg' }));
+      await procesar(p, l); liberar(l);
+    } else await aplicarFiltro(p);
+    await guardarPagina(p); pag = p;
+  });
+  pintarPagina();
+}
+$('filtros').onclick = (e) => {
+  const f = e.target.closest('button')?.dataset.filtro;
+  if (!f || f === pag.filtro) return;
+  pref.filtro = f; guardarPref(); cambiarPagina({ filtro: f });
+};
+$('tono').onchange = (e) => cambiarPagina({ tono: Number(e.target.value) });
+$('pagGirar').onclick = () => cambiarPagina({ giro: (pag.giro + 90) % 360 }, true);
+$('pagRecortar').onclick = async () => {
+  const l = await ocupado('Abriendo…', () => blobALienzo(new Blob([pag.original], { type: 'image/jpeg' })));
+  if (l) abrirRecorte(l, pag.esquinas, true, async (esquinas) => {
+    await cambiarPagina({ esquinas }, true); liberar(l); recorte = null; ver('vPagina');
+  });
+};
+async function mover(d) {
+  const i = doc.paginas.findIndex((x) => x.id === pag.id); const l = [...doc.paginas];
+  if (!l[i + d]) return;
+  [l[i], l[i + d]] = [l[i + d], l[i]];
+  const nuevo = { ...doc, paginas: l, modificado: Date.now() };
+  await db.guardar(nuevo); doc = nuevo; pintarPagina(); aviso(`Ahora es la página ${i + d + 1}.`);
+}
+$('pagAntes').onclick = () => mover(-1);
+$('pagDespues').onclick = () => mover(1);
+$('pagBorrar').onclick = async () => {
+  if (!await confirmar('¿Borrar esta página?', 'Borrar')) return;
+  const l = doc.paginas.filter((x) => x.id !== pag.id);
+  if (!l.length) { await db.quitarDocumento(doc); verLista(); return; }
+  const nuevo = { ...doc, paginas: l, modificado: Date.now() };
+  await db.quitarPagina(nuevo, pag.id); doc = nuevo; pintarDoc();
+};
+$('pagVolver').onclick = pintarDoc;
+
+// ---------- Botones del documento ----------
+$('docVolver').onclick = verLista;
+$('docNombre').onchange = async (e) => {
+  doc.nombre = nombreSeguro(e.target.value); e.target.value = doc.nombre; doc.modificado = Date.now(); await db.guardar(doc);
+};
+$('docBorrar').onclick = async () => {
+  if (!await confirmar(`¿Borrar «${doc.nombre}» del teléfono? Lo que ya hayas guardado en Archivos o Drive no se toca.`, 'Borrar')) return;
+  await db.quitarDocumento(doc); verLista();
+};
+for (const id of ['camara', 'galeria']) {
+  $(id).onchange = async (e) => { const f = [...e.target.files]; e.target.value = ''; await agregar(f); };
+}
+for (const b of document.querySelectorAll('[data-abrir]')) b.onclick = () => $(b.dataset.abrir).click();
+
+// ---------- Guardar / compartir ----------
+function elegirPaginas(t, n) {
+  if (!t.trim()) return [...Array(n).keys()];
+  const s = new Set();
+  for (const parte of t.split(',')) {
+    const m = parte.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+    const a = m && Number(m[1]); const b = m && Number(m[2] || m[1]);
+    if (!m || a < 1 || b > n || a > b) throw new Error(`Páginas no válidas. Usa números del 1 al ${n}, por ejemplo 1,3-5.`);
+    for (let i = a; i <= b; i++) s.add(i - 1);
+  }
+  return [...s].sort((a, b) => a - b);
+}
+function limpiarArchivos() { archivos = []; $('expListo').hidden = true; $('expCrear').hidden = false; }
+$('btnExportar').onclick = () => {
+  for (const c of ['formato', 'calidad', 'hoja']) $(c).value = pref[c];
+  $('cuales').value = ''; $('campoHoja').hidden = pref.formato !== 'pdf';
+  $('campoCuales').hidden = doc.paginas.length < 2; limpiarArchivos(); $('dlgExportar').showModal();
+};
+for (const c of ['formato', 'calidad', 'hoja']) $(c).onchange = (e) => {
+  pref[c] = e.target.value; guardarPref(); $('campoHoja').hidden = pref.formato !== 'pdf'; limpiarArchivos();
+};
+$('cuales').oninput = limpiarArchivos;
+$('expCerrar').onclick = () => $('dlgExportar').close();
+// Dos toques a propósito: iOS solo permite compartir justo después de un toque.
+$('expCrear').onclick = async () => {
+  $('expCrear').disabled = true; $('expError').textContent = '';
+  try {
+    const lista = [];
+    for (const i of elegirPaginas($('cuales').value, doc.paginas.length)) lista.push(await db.pagina(doc.paginas[i].id));
+    archivos = await crearArchivos(lista, { ...pref, nombre: doc.nombre }, (a, t) => { $('expCrear').textContent = `Creando… ${a} de ${t}`; });
+    $('expResumen').textContent = `${archivos.length === 1 ? archivos[0].name : `${archivos.length} archivos`} · ${tamano(archivos.reduce((s, f) => s + f.size, 0))}`;
+    $('expListo').hidden = false; $('expCrear').hidden = true;
+  } catch (e) { console.error(e); $('expError').textContent = e?.message || 'No se pudo crear el archivo.'; } finally { $('expCrear').disabled = false; $('expCrear').textContent = 'Crear archivo'; }
+};
+function descargar() {
+  archivos.forEach((f, i) => setTimeout(() => {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }, i * 400));
+}
+$('expCompartir').onclick = async () => {
+  if (!navigator.canShare?.({ files: archivos })) { descargar(); return; }
+  try { await navigator.share({ files: archivos }); $('dlgExportar').close(); } catch (e) { if (e.name !== 'AbortError') descargar(); }
+};
+
+// ---------- Arranque ----------
+$('version').textContent = `Versión ${VERSION}`;
+const instalada = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+$('instalar').hidden = Boolean(instalada) || !/iPhone|iPad/.test(navigator.userAgent);
+navigator.storage?.persist?.().catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch((e) => console.warn(e));
+verLista().catch((e) => aviso(`No se pudo abrir el almacenamiento: ${e?.message || e}`));
