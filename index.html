@@ -16,14 +16,15 @@
 <body>
 <input id="camara" type="file" accept="image/*" capture="environment" hidden>
 <input id="galeria" type="file" accept="image/*" multiple hidden>
+<input id="pdfs" type="file" accept="application/pdf,.pdf" multiple hidden>
 
 <main id="vLista" class="vista">
   <h1>Escáner</h1>
   <p id="instalar" class="nota" hidden>Para instalarla: en Safari toca Compartir y luego «Agregar a inicio». Ábrela siempre desde el ícono.</p>
-  <p id="sinDocs" class="vacio" hidden>Todavía no hay documentos.<br>Toca «Escanear» para tomar una o varias hojas seguidas, o «Elegir fotos» para traer varias de tu galería. Usa de preferencia un fondo oscuro.</p>
+  <p id="sinDocs" class="vacio" hidden>Todavía no hay documentos.<br>Toca «Escanear» para tomar una o varias hojas seguidas, «Elegir fotos» para traer varias de tu galería, o «Abrir PDF» para reducir uno que ya tengas o cambiarle hojas. Para fotos, usa de preferencia un fondo oscuro.</p>
   <div id="listaDocs"></div>
   <p id="version" class="pie"></p>
-  <div class="barra"><button data-abrir="galeria">Elegir fotos</button><button class="principal" data-camara>Escanear</button></div>
+  <div class="barra"><button data-abrir="pdfs">Abrir PDF</button><button data-abrir="galeria">Elegir fotos</button><button class="principal" data-camara>Escanear</button></div>
 </main>
 
 <main id="vCamara" class="vista llena" hidden>
@@ -36,8 +37,10 @@
 <main id="vDoc" class="vista" hidden>
   <header><button id="docVolver" class="texto">‹ Documentos</button><button id="docBorrar" class="texto rojo">Borrar</button></header>
   <label class="campo">Nombre<input id="docNombre" autocomplete="off" enterkeyhint="done"></label>
+  <div class="renglon"><span id="docCuenta" role="status"></span><button id="selEmpezar" class="texto">Elegir hojas</button><button id="selCancelar" class="texto" hidden>Cancelar</button></div>
   <div id="rejilla"></div>
-  <div class="barra"><button data-abrir="galeria">Elegir fotos</button><button data-camara>+ Páginas</button><button id="btnExportar" class="principal">Guardar</button></div>
+  <div class="barra" id="barraDoc"><button id="btnAgregar">+ Hojas</button><button id="btnReducir">Reducir</button><button id="btnExportar" class="principal">Guardar</button></div>
+  <div class="barra" id="barraSel" hidden><button id="selMover" disabled>Mover</button><button id="selAparte" disabled>Guardar aparte</button><button id="selQuitar" class="peligro" disabled>Quitar</button></div>
 </main>
 
 <main id="vRecorte" class="vista llena" hidden>
@@ -62,13 +65,35 @@
 <dialog id="dlgExportar">
   <h2>Guardar documento</h2>
   <label class="campo">Formato<select id="formato"><option value="pdf">PDF (un solo archivo)</option><option value="jpg">JPG (uno por página)</option><option value="png">PNG (uno por página)</option><option value="tiff">TIFF (un solo archivo)</option></select></label>
-  <label class="campo">Calidad<select id="calidad"><option value="alta">Alta</option><option value="media">Media</option><option value="ligera">Ligera (para correo)</option></select></label>
+  <label class="campo">Calidad<select id="calidad"><option value="alta">Alta</option><option value="media">Media</option><option value="ligera">Ligera (para correo)</option><option value="minima">Mínima</option></select></label>
   <label class="campo" id="campoHoja">Tamaño de hoja<select id="hoja"><option value="carta">Carta</option><option value="oficio">Oficio (21.6 × 34 cm)</option><option value="legal">Legal (21.6 × 35.6 cm)</option><option value="a4">A4</option><option value="ajustada">Ajustada al documento</option></select></label>
   <label class="campo" id="campoCuales">Páginas<input id="cuales" placeholder="Todas (o 1,3-5)" autocomplete="off"></label>
   <p id="expError" class="rojo" role="alert"></p>
   <button id="expCrear" class="principal ancho">Crear archivo</button>
   <div id="expListo" hidden><p id="expResumen"></p><button id="expCompartir" class="principal ancho">Guardar o compartir</button></div>
   <button id="expCerrar" class="ancho">Cerrar</button>
+</dialog>
+
+<dialog id="dlgAgregar">
+  <h2>Agregar hojas</h2>
+  <button class="ancho" data-camara data-cierra>Tomar fotos</button>
+  <button class="ancho" data-abrir="galeria" data-cierra>Elegir fotos</button>
+  <button class="ancho" data-abrir="pdfs" data-cierra>De otro PDF</button>
+  <button class="ancho texto" data-cierra>Cancelar</button>
+</dialog>
+
+<dialog id="dlgMover"><form method="dialog"><h2>Mover hojas</h2>
+  <label class="campo">Ponerlas<select id="movDonde"></select></label>
+  <div class="par"><button value="no">Cancelar</button><button value="si" class="principal">Mover</button></div></form></dialog>
+
+<dialog id="dlgReducir">
+  <h2 id="redTitulo">Reducir tamaño</h2>
+  <p id="redAhora" class="redAhora"></p>
+  <div id="redNiveles" role="group" aria-label="Cuánto reducir"></div>
+  <p id="redNota" class="ayuda" role="status"></p>
+  <div id="redVista" hidden tabindex="0" aria-label="Muestra de cómo se verá"><img id="redImg" alt="Muestra de la hoja ya reducida"></div>
+  <button id="redCompartir" class="principal ancho" disabled>Guardar o compartir</button>
+  <button id="redCerrar" class="ancho">Cerrar</button>
 </dialog>
 
 <dialog id="dlgConfirmar"><form method="dialog"><p id="confTexto"></p><div class="par"><button value="no">Cancelar</button><button id="confSi" value="si" class="peligro">Borrar</button></div></form></dialog>
