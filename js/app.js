@@ -2,7 +2,7 @@ import * as db from './db.js';
 import { blobALienzo, detectarHoja, enderezar, filtrar, imagenALienzo, lienzoABlob, liberar, reducir, ESQUINAS_COMPLETAS } from './imagen.js';
 import { crearArchivos, nombreSeguro } from './exportar.js';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 const $ = (id) => document.getElementById(id);
 const pref = { filtro: 'color', formato: 'pdf', calidad: 'alta', hoja: 'carta', ...leerPref() };
 function leerPref() { try { return JSON.parse(localStorage.getItem('escaner_pref')) || {}; } catch { return {}; } }
@@ -20,9 +20,9 @@ function ver(id) {
   window.scrollTo(0, 0);
 }
 let relojAviso;
-function aviso(t) {
+function aviso(t, ms = 4000) {
   $('aviso').textContent = t; $('aviso').hidden = false;
-  clearTimeout(relojAviso); relojAviso = setTimeout(() => { $('aviso').hidden = true; }, 4000);
+  clearTimeout(relojAviso); relojAviso = setTimeout(() => { $('aviso').hidden = true; }, ms);
 }
 let ocupadas = 0;
 async function ocupado(texto, fn) {
@@ -124,20 +124,71 @@ async function agregar(fotos) {
     });
     return;
   }
-  let dudosas = 0; let hechas = 0;
+  const dudosas = []; const fallas = []; let motivo = '';
   await ocupado('Procesando fotos…', async () => {
     for (let i = 0; i < fotos.length; i++) {
       $('ocupadoTexto').textContent = `Procesando foto ${i + 1} de ${fotos.length}…`;
       await new Promise((r) => setTimeout(r, 20));
-      const lienzo = await blobALienzo(fotos[i]);
-      const r = detectarHoja(lienzo); if (!r.segura) dudosas++;
-      await nuevaPag(lienzo, r.esquinas); liberar(lienzo); hechas++;
+      let lienzo; // una foto con problema no detiene a las demás
+      try {
+        lienzo = await blobALienzo(fotos[i]);
+        const r = detectarHoja(lienzo);
+        await nuevaPag(lienzo, r.esquinas); if (!r.segura) dudosas.push(doc.paginas.length);
+      } catch (e) { console.error(e); fallas.push(i + 1); motivo = e?.message || ''; } finally { liberar(lienzo); }
     }
   });
-  if (!doc.paginas.length) { verLista(); return; }
-  pintarDoc();
-  if (hechas === fotos.length && dudosas) aviso(`En ${dudosas} foto(s) no distinguí el borde. Toca la página y usa Recortar.`);
+  if (doc.paginas.length) pintarDoc(); else await verLista();
+  if (fallas.length) aviso(`No se pudo agregar la foto ${fallas.join(', ')} de ${fotos.length}. ${motivo}`, 12000);
+  else if (dudosas.length) aviso(`No distinguí el borde en la página ${dudosas.join(', ')}. Tócala y usa Recortar.`, 8000);
 }
+
+// ---------- Cámara continua: varias hojas sin salir ----------
+let flujo = null; let tomas = []; let pideCamara = 0; let tomando = false;
+function pararCamara() { pideCamara++; flujo?.getTracks().forEach((t) => t.stop()); flujo = null; $('camVideo').srcObject = null; }
+async function prenderCamara() {
+  pararCamara(); const turno = pideCamara;
+  $('camError').hidden = true; $('camTomar').disabled = true;
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 4032 }, height: { ideal: 3024 } } });
+    if (turno !== pideCamara) { s.getTracks().forEach((t) => t.stop()); return; } // ya se cerró la pantalla
+    flujo = s; $('camVideo').srcObject = s; await $('camVideo').play();
+    if (turno === pideCamara) $('camTomar').disabled = false;
+  } catch (e) {
+    if (turno !== pideCamara) return;
+    console.warn(e);
+    $('camError').textContent = 'No se pudo abrir la cámara dentro de la app. Revisa el permiso, o toca «Cámara iPhone» para tomar las fotos una por una.'; $('camError').hidden = false;
+  }
+}
+function pintarTomas() {
+  const n = tomas.length; $('camCuenta').textContent = n ? `${n} foto${n === 1 ? '' : 's'}` : '';
+  $('camListo').disabled = !n || tomando; $('camQuitar').disabled = !n || tomando;
+}
+function vaciarTomas() { tomas.forEach((t) => URL.revokeObjectURL(t.img.src)); tomas = []; $('camTiras').replaceChildren(); pintarTomas(); }
+function agregarToma(blob) {
+  const img = new Image(); img.alt = `Foto ${tomas.length + 1}`; img.src = URL.createObjectURL(blob);
+  tomas.push({ blob, img }); $('camTiras').append(img); $('camTiras').scrollLeft = 1e6;
+}
+for (const b of document.querySelectorAll('[data-camara]')) b.onclick = () => { vaciarTomas(); ver('vCamara'); prenderCamara(); };
+$('camTomar').onclick = async () => {
+  const v = $('camVideo'); if (tomando || !v.videoWidth) return;
+  tomando = true; pintarTomas(); $('camMarco').className = 'toma';
+  const c = document.createElement('canvas');
+  try {
+    c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0);
+    setTimeout(() => { $('camMarco').className = ''; }, 120);
+    agregarToma(await lienzoABlob(c, 'image/jpeg', 0.93));
+  } catch (e) { aviso(e.message); } finally { liberar(c); tomando = false; pintarTomas(); }
+};
+$('camQuitar').onclick = () => { const t = tomas.pop(); if (t) { URL.revokeObjectURL(t.img.src); t.img.remove(); } pintarTomas(); };
+$('camListo').onclick = async () => { const f = tomas.map((t) => t.blob); pararCamara(); vaciarTomas(); await agregar(f); };
+$('camCancelar').onclick = async () => {
+  if (tomas.length && !await confirmar(`¿Descartar ${tomas.length === 1 ? 'la foto tomada' : `las ${tomas.length} fotos tomadas`}?`, 'Descartar')) return;
+  pararCamara(); vaciarTomas(); if (doc?.paginas.length) pintarDoc(); else verLista();
+};
+document.addEventListener('visibilitychange', () => { // iOS corta la cámara al cambiar de app; las fotos tomadas se conservan
+  if ($('vCamara').hidden) return;
+  if (document.hidden) pararCamara(); else prenderCamara();
+});
 
 // ---------- Recorte ----------
 function abrirRecorte(lienzo, esquinas, segura, alAceptar) {
@@ -288,7 +339,11 @@ $('docBorrar').onclick = async () => {
   await db.quitarDocumento(doc); verLista();
 };
 for (const id of ['camara', 'galeria']) {
-  $(id).onchange = async (e) => { const f = [...e.target.files]; e.target.value = ''; await agregar(f); };
+  $(id).onchange = async (e) => { const f = [...e.target.files]; e.target.value = '';
+    if (!f.length) return;
+    // Desde la pantalla de cámara, la foto se suma a las ya tomadas
+    if (id === 'camara' && !$('vCamara').hidden) { f.forEach(agregarToma); pintarTomas(); } else await agregar(f);
+  };
 }
 for (const b of document.querySelectorAll('[data-abrir]')) b.onclick = () => $(b.dataset.abrir).click();
 
